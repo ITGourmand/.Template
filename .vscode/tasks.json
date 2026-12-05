@@ -11,14 +11,18 @@
         {
             "label": "build native",
             "type": "shell",
-            "command": "make native -j",
+            "command": "make linux -j",
+            "osx": { "command": "make macos -j" },
+            "windows": { "command": "make windows -j" },
             "group": "build",
             "problemMatcher": ["$gcc"]
         },
         {
             "label": "build native for debugging",
             "type": "shell",
-            "command": "make DEBUG=1 native -j",
+            "command": "make DEBUG=1 linux -j",
+            "osx": { "command": "make DEBUG=1 macos -j" },
+            "windows": { "command": "make DEBUG=1 windows -j" },
             "group": "build",
             "problemMatcher": ["$gcc"]
         },
@@ -31,26 +35,30 @@
         },
         {
             "label": "run the program",
-            "type": "shell",
-            "command": "make run -j",
-            "problemMatcher": ["$gcc"]
+            "type": "process",
+            "command": "${workspaceFolder}/.build/Native/linux/bin/MyProject",
+            "osx": { "command": "${workspaceFolder}/.build/Native/macos/bin/MyProject" },
+            "windows": { "command": "${workspaceFolder}/.build/Native/windows/bin/MyProject.exe" },
+            "dependsOn": ["build native"],
+            "problemMatcher": []
         },
         {
             "label": "benchmark",
             "type": "shell",
-            "command": "make bench -j",
+            "command": "make benchmark -j",
             "problemMatcher": ["$gcc"]
         },
         {
             "label": "compilation database for IntelliSense",
             "type": "shell",
-            "command": "make compile-commands",
+            "command": "make .build/compile_commands.json",
             "problemMatcher": []
         },
         {
             "label": "clean",
-            "type": "shell",
-            "command": "make clean",
+            "type": "process",
+            "command": "rm",
+            "args": ["-rf", ".build"],
             "problemMatcher": []
         }
     ]

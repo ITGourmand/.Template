@@ -1,4 +1,21 @@
-# Native (linux, windows, macos), Python and WebAssembly builds of the project in include/<Project>/.
+# Builds the project of include/<Project>/ for Linux, Windows and macOS, its Python package and its WebAssembly module.
+#
+#   make                     everything this machine can build
+#   make linux               the programs for one system only; also: make windows, make macos
+#   make test                builds, then runs every test suite
+#   make benchmark           builds, then runs the programs of tests/bench
+#   make rename NAME=New     gives the project another name, in the files and in their names
+#
+# Options, with any of these commands:
+#   DEBUG=1                  -O0 -g3 with sanitizers, in .build/Native/<system>-debug
+#   ONLY="linux python"      the parts that "make" and "make test" cover, among: linux windows macos python web.
+#                            Without it, a part this machine cannot build is skipped; named here, it is an error.
+#   FILTER=text              "make test" runs only the C++ tests whose name holds this text
+#   STATIC=1                 Linux programs that hold the C library too and run on any Linux, in .build/Native/linux-static;
+#                            what the releases use. Not for a program that loads libraries itself (OpenGL, Vulkan, plugins).
+#   V=1                      shows the commands
+#   LINUX_CXX MACOS_CXX WINDOWS_CXX PYTHON EMXX NODE WINE     the tools
+#
 # Prebuilt dependencies: include/<Dependency>/<os>/{bin,include,lib}, <os> being linux, windows, macos or web.
 
 INC_DIR           := include
@@ -17,6 +34,7 @@ else
     HOST_KERNEL := $(shell uname -s)
     HOST_OS := $(if $(filter Linux,$(HOST_KERNEL)),linux,$(if $(filter Darwin,$(HOST_KERNEL)),macos,unknown))
 endif
+# The system the native rules build for. Only this Makefile sets it, when it builds for another system than this one.
 TARGET_OS ?= $(HOST_OS)
 ifeq ($(filter $(TARGET_OS),$(OPERATING_SYSTEMS)),)
     $(error TARGET_OS must be linux, windows or macos, not "$(TARGET_OS)")
@@ -43,6 +61,7 @@ dependency_roots     = $(wildcard $(addsuffix /$(1),$(addprefix $(INC_DIR)/,$(DE
 dependency_includes  = $(foreach root,$(1),$(if $(wildcard $(root)/include),-isystem $(root)/include))
 dependency_libraries = $(foreach root,$(1),$(wildcard $(addprefix $(root)/lib/,$(2))))
 dependency_runtime   = $(sort $(foreach root,$(1),$(wildcard $(root)/bin/*) $(wildcard $(addprefix $(root)/lib/,$(2)))))
+dependency_flags     = $(foreach root,$(1),$(subst @root@,$(root),$(shell cat $(root)/$(2) 2>/dev/null)))
 
 # ─── Native ──────────────────────────────────────────────────────────────────
 
@@ -58,7 +77,7 @@ ifeq ($(TARGET_OS),linux)
     CXX_STANDARD     ?= gnu++26
     EXE              :=
     OS_CXXFLAGS      :=
-    OS_LDFLAGS       := -Wl,-rpath,'$$ORIGIN' $(if $(DEBUG),,-static-libgcc -static-libstdc++)
+    OS_LDFLAGS       := $(if $(STATIC),-static $(addprefix -L,$(STATIC_LIBC_DIR)),-Wl,-rpath,'$$ORIGIN' $(if $(DEBUG),,-static-libgcc -static-libstdc++))
     LINK_GROUP_START := -Wl,--start-group
     LINK_GROUP_END   := -Wl,--end-group
     LIBRARY_PATTERNS := *.a *.so
@@ -95,13 +114,16 @@ else
     OPTIMIZATION := -O0 -g3 $(if $(filter windows,$(TARGET_OS)),,-fno-omit-frame-pointer -fsanitize=address,undefined)
 endif
 
-NATIVE_DIR          := .build/Native/$(TARGET_OS)$(if $(DEBUG),-debug)
+native_dir           = .build/Native/$(1)$(if $(and $(STATIC),$(filter linux,$(1))),-static)$(if $(DEBUG),-debug)
+test_runner_of       = $(call native_dir,$(1))/bin/$(PROJECT)Tests$(if $(filter windows,$(1)),.exe)
+NATIVE_DIR          := $(call native_dir,$(TARGET_OS))
 NATIVE_OBJ_DIR      := $(NATIVE_DIR)/obj
 NATIVE_BIN_DIR      := $(NATIVE_DIR)/bin
 NATIVE_DEPENDENCIES := $(call dependency_roots,$(TARGET_OS))
-NATIVE_CXXFLAGS     := -std=$(CXX_STANDARD) $(OPTIMIZATION) $(WARNINGS) $(OS_CXXFLAGS) -I$(INC_DIR) $(call dependency_includes,$(NATIVE_DEPENDENCIES)) $(DEFINES)
+NATIVE_DEPENDENCY_CXXFLAGS := $(call dependency_flags,$(NATIVE_DEPENDENCIES),compile-flags)
+NATIVE_CXXFLAGS     := -std=$(CXX_STANDARD) $(OPTIMIZATION) $(WARNINGS) $(OS_CXXFLAGS) -I$(INC_DIR) $(call dependency_includes,$(NATIVE_DEPENDENCIES)) $(NATIVE_DEPENDENCY_CXXFLAGS) $(DEFINES)
 NATIVE_LIBRARIES    := $(call dependency_libraries,$(NATIVE_DEPENDENCIES),$(LIBRARY_PATTERNS))
-NATIVE_LDLIBS       := $(if $(NATIVE_LIBRARIES),$(LINK_GROUP_START) $(NATIVE_LIBRARIES) $(LINK_GROUP_END))
+NATIVE_LDLIBS       := $(if $(NATIVE_LIBRARIES),$(LINK_GROUP_START) $(NATIVE_LIBRARIES) $(LINK_GROUP_END)) $(call dependency_flags,$(NATIVE_DEPENDENCIES),link-flags)
 NATIVE_LDFLAGS      := $(if $(DEBUG),$(filter -fsanitize=%,$(OPTIMIZATION))) $(OS_LDFLAGS)
 NATIVE_RUNTIME      := $(call dependency_runtime,$(NATIVE_DEPENDENCIES),$(RUNTIME_PATTERNS))
 
@@ -114,18 +136,18 @@ RESOURCE_OBJECT := $(if $(filter windows,$(TARGET_OS)),$(patsubst $(ASSETS_DIR)/
 
 LIBRARY       := $(NATIVE_BIN_DIR)/lib$(PROJECT).a
 APP           := $(NATIVE_BIN_DIR)/$(PROJECT)$(EXE)
-TEST_RUNNER   := $(NATIVE_BIN_DIR)/$(PROJECT)Tests$(EXE)
+TEST_RUNNER   := $(call test_runner_of,$(TARGET_OS))
 BENCHMARKS    := $(patsubst $(BENCH_DIR)/%.cpp,$(NATIVE_BIN_DIR)/%$(EXE),$(BENCH_SOURCES))
 RUNTIME_FILES := $(addprefix $(NATIVE_BIN_DIR)/,$(notdir $(NATIVE_RUNTIME)))
 
-ifeq ($(TARGET_OS),$(HOST_OS))
-    RUN_NATIVE :=
-else ifeq ($(TARGET_OS),windows)
-    WINE       ?= $(firstword $(shell command -v wine wine64 2>/dev/null))
-    RUN_NATIVE := WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" WINEPREFIX="$(abspath $(NATIVE_DIR))/wine" $(WINE)
-    RUN_ERROR  := $(if $(WINE),,running Windows programs on $(HOST_OS) takes Wine: run inside "nix develop" on x86-64 Linux)
+# Windows programs built on another system run through Wine.
+WINE     ?= $(firstword $(shell command -v wine wine64 2>/dev/null))
+WINE_RUN := WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" WINEPREFIX="$(abspath $(call native_dir,windows))/wine" $(WINE)
+
+NATIVE_TOOLCHAIN_ERROR := $(if $(filter $(TARGET_OS),$(HOST_OS) windows),,building for $(TARGET_OS) takes a $(TARGET_OS) machine)
+ifeq ($(NATIVE_TOOLCHAIN_ERROR),)
+    NATIVE_TOOLCHAIN_ERROR := $(if $(shell command -v $(firstword $(NATIVE_CXX)) 2>/dev/null),,$(firstword $(NATIVE_CXX)) not found: run inside "nix develop")
 endif
-CROSS_BUILD_ERROR := $(if $(filter $(TARGET_OS),$(HOST_OS) windows),,building for $(TARGET_OS) takes a $(TARGET_OS) machine)
 
 # ─── Python (host only) ──────────────────────────────────────────────────────
 
@@ -154,12 +176,13 @@ NANOBIND_OBJECT    := $(PYTHON_OBJ_DIR)/nanobind/nb_combined.o
 PYTHON_FILES       := $(patsubst $(PYTHON_EXPORT_DIR)/$(MODULE)/%,$(PYTHON_PACKAGE_DIR)/%,$(wildcard $(PYTHON_EXPORT_DIR)/$(MODULE)/*)) $(PYTHON_PACKAGE_DIR)/py.typed
 PYTHON_RUNTIME     := $(addprefix $(PYTHON_PACKAGE_DIR)/,$(notdir $(NATIVE_RUNTIME)))
 PYTHON_CXXFLAGS    := -std=$(CXX_STANDARD) -O3 $(WARNINGS) $(OS_CXXFLAGS) -fPIC -fvisibility=hidden $(PYTHON_ABI_FLAGS) -I$(INC_DIR) \
-                      $(call dependency_includes,$(NATIVE_DEPENDENCIES)) -isystem $(NANOBIND_DIR)/include -isystem $(PYTHON_INCLUDE) $(DEFINES)
+                      $(call dependency_includes,$(NATIVE_DEPENDENCIES)) $(NATIVE_DEPENDENCY_CXXFLAGS) -isystem $(NANOBIND_DIR)/include -isystem $(PYTHON_INCLUDE) $(DEFINES)
 NANOBIND_CXXFLAGS  := -std=c++17 -O3 $(OS_CXXFLAGS) -fPIC -fvisibility=hidden -fno-strict-aliasing -DNB_BUILD -DNB_COMPACT_ASSERTIONS -DNDEBUG $(PYTHON_ABI_FLAGS) \
                       -I$(NANOBIND_DIR)/include -I$(NANOBIND_DIR)/ext/robin_map/include -isystem $(PYTHON_INCLUDE)
 PYTHON_LDFLAGS.linux   := -shared -static-libgcc -static-libstdc++ -Wl,--exclude-libs,ALL -Wl,-rpath,'$$ORIGIN'
 PYTHON_LDFLAGS.macos   := -shared -undefined dynamic_lookup $(OS_LDFLAGS:@executable_path=@loader_path)
 PYTHON_LDFLAGS.windows := -shared -static -static-libgcc -static-libstdc++ $(PYTHON_LINK)
+PYTHON_OUTPUTS         := $(PYTHON_EXTENSION) $(PYTHON_FILES) $(PYTHON_STUBS) $(PYTHON_RUNTIME)
 
 # ─── WebAssembly (built on the host, into the host folder) ───────────────────
 
@@ -173,76 +196,81 @@ WEB_DEPENDENCIES := $(call dependency_roots,web)
 WEB_OBJECTS      := $(patsubst %.cpp,$(WEB_OBJ_DIR)/%.o,$(LIBRARY_SOURCES) $(wildcard $(WEB_EXPORT_DIR)/*.cpp))
 WEB_MODULE       := $(WEB_BIN_DIR)/$(MODULE).mjs
 WEB_PACKAGE      := $(WEB_BIN_DIR)/package.json
-WEB_CXXFLAGS     := -std=$(WEB_CXX_STANDARD) -O3 -fwasm-exceptions $(WARNINGS) -I$(INC_DIR) $(call dependency_includes,$(WEB_DEPENDENCIES)) $(DEFINES)
+WEB_CXXFLAGS     := -std=$(WEB_CXX_STANDARD) -O3 -fwasm-exceptions $(WARNINGS) -I$(INC_DIR) $(call dependency_includes,$(WEB_DEPENDENCIES)) $(call dependency_flags,$(WEB_DEPENDENCIES),compile-flags) $(DEFINES)
 WEB_LDFLAGS      := -O3 -fwasm-exceptions -lembind -sMODULARIZE=1 -sEXPORT_ES6=1 -sSINGLE_FILE=1 -sENVIRONMENT=web,worker,node -sALLOW_MEMORY_GROWTH=1
-WEB_LDLIBS       := $(call dependency_libraries,$(WEB_DEPENDENCIES),*.a)
+WEB_LDLIBS       := $(call dependency_libraries,$(WEB_DEPENDENCIES),*.a) $(call dependency_flags,$(WEB_DEPENDENCIES),link-flags)
+WEB_OUTPUTS      := $(WEB_MODULE) $(WEB_PACKAGE)
 
-# ─── What this machine can build ─────────────────────────────────────────────
+# ─── The parts: linux, windows, macos, python, web ───────────────────────────
 
-HAS_WINDOWS_CROSS := $(if $(filter windows,$(HOST_OS)),,$(shell command -v $(WINDOWS_CROSS_PREFIX)g++ 2>/dev/null))
-HAS_WINE          := $(shell command -v wine wine64 2>/dev/null)
-HAS_PYTHON        := $(NANOBIND_DIR)
-HAS_WEB           := $(shell command -v $(EMXX) 2>/dev/null)
-HAS_NODE          := $(shell command -v $(NODE) 2>/dev/null)
-NEXT_MAKE         := $(MAKE) --no-print-directory
-COMPILE_COMMANDS  := .build/compile_commands.json
-editor_flags       = $(filter-out -Werror -DPROJECT_VERSION=%,$(1)) -DPROJECT_VERSION=\\\"$(VERSION)\\\"
+# Why this machine cannot build a part, and why it cannot test it; empty when it can.
+BUILD_OBSTACLE.linux   := $(if $(filter linux,$(HOST_OS)),,it takes a Linux machine)
+BUILD_OBSTACLE.macos   := $(if $(filter macos,$(HOST_OS)),,it takes a macOS machine)
+BUILD_OBSTACLE.windows := $(if $(filter windows,$(HOST_OS)),,$(if $(shell command -v $(firstword $(WINDOWS_CXX)) 2>/dev/null),,$(firstword $(WINDOWS_CXX)) not found$(if $(filter linux,$(HOST_OS)),; "nix develop" provides it)))
+BUILD_OBSTACLE.python  := $(if $(NANOBIND_DIR),,$(PYTHON) cannot import nanobind; "nix develop" or "pip install nanobind" provides it)
+BUILD_OBSTACLE.web     := $(if $(shell command -v $(EMXX) 2>/dev/null),,$(EMXX) not found; "nix develop" provides it)
+TEST_OBSTACLE.windows  := $(if $(filter windows,$(HOST_OS)),,$(if $(WINE),,Wine not found; "nix develop" provides it on x86-64 Linux))
+TEST_OBSTACLE.web      := $(if $(shell command -v $(NODE) 2>/dev/null),,$(NODE) not found; "nix develop" provides it)
+
+EVERY_PART := $(OPERATING_SYSTEMS) python web
+ifneq ($(filter-out $(EVERY_PART),$(ONLY)),)
+    $(error ONLY takes parts among "$(EVERY_PART)", not "$(filter-out $(EVERY_PART),$(ONLY))")
+endif
+ifneq ($(ONLY),)
+    ifneq ($(filter all test,$(or $(MAKECMDGOALS),all)),)
+        $(foreach part,$(ONLY),$(if $(BUILD_OBSTACLE.$(part)),$(error ONLY names $(part), which this machine cannot build: $(BUILD_OBSTACLE.$(part)))))
+    endif
+    ifneq ($(filter test,$(MAKECMDGOALS)),)
+        $(foreach part,$(ONLY),$(if $(TEST_OBSTACLE.$(part)),$(error ONLY names $(part), which this machine cannot test: $(TEST_OBSTACLE.$(part)))))
+    endif
+endif
+
+PARTS          := $(or $(ONLY),$(foreach part,$(EVERY_PART),$(if $(BUILD_OBSTACLE.$(part)),,$(part))))
+SKIPPED_PARTS  := $(if $(ONLY),,$(foreach part,windows python web,$(if $(BUILD_OBSTACLE.$(part)),$(part))))
+UNTESTED_PARTS := $(foreach part,$(PARTS),$(if $(TEST_OBSTACLE.$(part)),$(part)))
+TESTED_PARTS   := $(filter-out $(UNTESTED_PARTS),$(PARTS))
+
+COMPILE_COMMANDS := .build/compile_commands.json
+editor_flags      = $(filter-out -Werror -DPROJECT_VERSION=%,$(1)) -DPROJECT_VERSION=\\\"$(VERSION)\\\"
+
+# ─── The commands ────────────────────────────────────────────────────────────
 
 .DEFAULT_GOAL := all
 
-help:
-	@echo "make                  everything this machine can build: native, windows, python, web"
-	@echo "make native           app, library, tests and benchmarks for TARGET_OS (default: $(HOST_OS))"
-	@echo "make linux|windows|macos"
-	@echo "make python | web     the Python package and the WebAssembly module"
-	@echo "make test             every suite this machine can run (FILTER=name for the C++ tests)"
-	@echo "make test-native | test-windows | test-python | test-web"
-	@echo "make run ARGS=...     build and run $(PROJECT)"
-	@echo "make bench            build and run tests/bench/*.cpp"
-	@echo "make DEBUG=1 ...      -O0 -g3 with sanitizers, in .build/Native/<os>-debug"
-	@echo "tools: LINUX_CXX=$(LINUX_CXX) MACOS_CXX=$(MACOS_CXX) WINDOWS_CXX=$(WINDOWS_CXX) PYTHON=$(PYTHON) EMXX=$(EMXX) NODE=$(NODE)"
-	@echo "make compile-commands the editor's compilation database (.build/compile_commands.json)"
-	@echo "make rename NAME=New  rename $(PROJECT) everywhere"
-	@echo "make clean"
+all: $(filter $(OPERATING_SYSTEMS),$(PARTS)) $(if $(filter python,$(PARTS)),$(PYTHON_OUTPUTS)) $(if $(filter web,$(PARTS)),$(WEB_OUTPUTS))
+	@$(foreach part,$(SKIPPED_PARTS),echo '⏭️  $(part) skipped: $(BUILD_OBSTACLE.$(part))';) true
 
-all:
-	+$(Q)$(NEXT_MAKE) TARGET_OS=$(HOST_OS) native
-	+$(Q)$(if $(HAS_WINDOWS_CROSS),$(NEXT_MAKE) TARGET_OS=windows native,echo "⏭️  windows skipped: $(WINDOWS_CROSS_PREFIX)g++ not found (nix develop provides it)")
-	+$(Q)$(if $(HAS_PYTHON),$(NEXT_MAKE) TARGET_OS=$(HOST_OS) python,echo "⏭️  python skipped: $(PYTHON) cannot import nanobind (nix develop provides it)")
-	+$(Q)$(if $(HAS_WEB),$(NEXT_MAKE) TARGET_OS=$(HOST_OS) web,echo "⏭️  web skipped: $(EMXX) not found (nix develop provides it)")
+# The programs for this system: the application, the library, the test runner and the benchmarks.
+$(TARGET_OS): $(APP) $(LIBRARY) $(TEST_RUNNER) $(BENCHMARKS) $(if $(filter $(TARGET_OS),$(HOST_OS)),$(COMPILE_COMMANDS))
+	@:
 
-test:
-	+$(Q)$(NEXT_MAKE) TARGET_OS=$(HOST_OS) test-native
-	+$(Q)$(if $(and $(HAS_WINDOWS_CROSS),$(HAS_WINE)),$(NEXT_MAKE) TARGET_OS=windows test-native,echo "⏭️  windows tests skipped: they take $(WINDOWS_CROSS_PREFIX)g++ and Wine")
-	+$(Q)$(if $(HAS_PYTHON),$(NEXT_MAKE) TARGET_OS=$(HOST_OS) test-python,echo "⏭️  python tests skipped: $(PYTHON) cannot import nanobind")
-	+$(Q)$(if $(and $(HAS_WEB),$(HAS_NODE)),$(NEXT_MAKE) TARGET_OS=$(HOST_OS) test-web,echo "⏭️  web tests skipped: they take $(EMXX) and $(NODE)")
+# The same for another system: this Makefile again, with that system as its target.
+$(filter-out $(TARGET_OS),$(OPERATING_SYSTEMS)):
+	+$(Q)$(MAKE) --no-print-directory TARGET_OS=$@ $@
 
-linux windows macos:
-	+$(Q)$(NEXT_MAKE) TARGET_OS=$@ native
+test: all
+ifneq ($(filter $(HOST_OS),$(TESTED_PARTS)),)
+	@echo "🧪 Tests [$(HOST_OS)$(if $(DEBUG),-debug)]"
+	$(Q)$(call test_runner_of,$(HOST_OS)) $(FILTER)
+endif
+ifneq ($(filter windows,$(filter-out $(HOST_OS),$(TESTED_PARTS))),)
+	@echo "🧪 Tests [windows$(if $(DEBUG),-debug), through Wine]"
+	$(Q)$(WINE_RUN) $(call test_runner_of,windows) $(FILTER)
+endif
+ifneq ($(filter python,$(TESTED_PARTS)),)
+	@echo "🐍 Python tests [$(PYTHON_PACKAGE_DIR)]"
+	$(Q)PYTHONPATH=$(PYTHON_BIN_DIR) PYTHONPYCACHEPREFIX=$(abspath $(PYTHON_OBJ_DIR))/pycache $(PYTHON) -m unittest discover -s $(PYTHON_EXPORT_DIR)/tests
+endif
+ifneq ($(filter web,$(TESTED_PARTS)),)
+	@echo "🌐 WebAssembly tests [$(WEB_MODULE)]"
+	$(Q)WEB_MODULE="$(abspath $(WEB_MODULE))" $(NODE) --test $(wildcard $(WEB_EXPORT_DIR)/tests/*.test.mjs)
+endif
+	@$(foreach part,$(UNTESTED_PARTS),echo '⏭️  $(part) tests skipped: $(TEST_OBSTACLE.$(part))';) true
 
-test-windows:
-	+$(Q)$(NEXT_MAKE) TARGET_OS=windows test-native
+benchmark: $(HOST_OS)
+	$(Q)for benchmark in $(BENCHMARKS); do echo "⏱️  $$benchmark"; $$benchmark || exit 1; done
 
-native: $(APP) $(LIBRARY) $(TEST_RUNNER) $(BENCHMARKS) $(if $(filter $(TARGET_OS),$(HOST_OS)),compile-commands)
-
-test-native: native
-	$(if $(RUN_ERROR),$(error $(RUN_ERROR)))
-	@echo "🧪 Tests [$(TARGET_OS)$(if $(DEBUG),-debug)]"
-	$(Q)$(RUN_NATIVE) $(TEST_RUNNER) $(FILTER)
-
-run: native
-	$(if $(RUN_ERROR),$(error $(RUN_ERROR)))
-	$(Q)$(RUN_NATIVE) $(APP) $(ARGS)
-
-bench: native
-	$(if $(RUN_ERROR),$(error $(RUN_ERROR)))
-	$(Q)for benchmark in $(BENCHMARKS); do echo "⏱️  $$benchmark"; $(RUN_NATIVE) $$benchmark || exit 1; done
-
-$(APP) $(LIBRARY) $(TEST_RUNNER) $(BENCHMARKS) $(RUNTIME_FILES): | native-toolchain
-
-native-toolchain:
-	$(if $(CROSS_BUILD_ERROR),$(error $(CROSS_BUILD_ERROR)))
-	$(if $(shell command -v $(NATIVE_CXX) 2>/dev/null),,$(error $(NATIVE_CXX) not found: run inside "nix develop"))
+# ─── How each file is built ──────────────────────────────────────────────────
 
 $(LIBRARY): $(LIBRARY_OBJECTS)
 	@mkdir -p $(@D)
@@ -261,7 +289,8 @@ $(BENCHMARKS): $(NATIVE_BIN_DIR)/%$(EXE): $(NATIVE_OBJ_DIR)/$(BENCH_DIR)/%.o $(L
 	@echo "🔗 [$(TARGET_OS)] $@"
 	$(Q)$(NATIVE_CXX) $^ $(NATIVE_LDLIBS) -o $@ $(NATIVE_LDFLAGS)
 
-$(NATIVE_OBJ_DIR)/%.o: %.cpp $(VERSION_FILE) | native-toolchain
+$(NATIVE_OBJ_DIR)/%.o: %.cpp $(VERSION_FILE)
+	$(if $(NATIVE_TOOLCHAIN_ERROR),$(error $(NATIVE_TOOLCHAIN_ERROR)))
 	@mkdir -p $(@D)
 	@echo "🔨 [$(TARGET_OS)] $<"
 	$(Q)$(NATIVE_CXX) $(NATIVE_CXXFLAGS) -MMD -MP -c $< -o $@
@@ -278,17 +307,6 @@ $(2)/$(notdir $(1)): $(1)
 endef
 $(foreach file,$(NATIVE_RUNTIME),$(eval $(call copy_runtime_file,$(file),$(NATIVE_BIN_DIR))))
 $(foreach file,$(NATIVE_RUNTIME),$(eval $(call copy_runtime_file,$(file),$(PYTHON_PACKAGE_DIR))))
-
-ifeq ($(HAS_PYTHON),)
-python test-python:
-	$(error $(if $(filter $(TARGET_OS),$(HOST_OS)),$(PYTHON) cannot import nanobind: run inside "nix develop" or "pip install nanobind",the Python package is built for the host only))
-else
-python: $(PYTHON_EXTENSION) $(PYTHON_FILES) $(PYTHON_STUBS) $(PYTHON_RUNTIME)
-
-test-python: python
-	@echo "🐍 Python tests [$(PYTHON_PACKAGE_DIR)]"
-	$(Q)PYTHONPATH=$(PYTHON_BIN_DIR) PYTHONPYCACHEPREFIX=$(abspath $(PYTHON_OBJ_DIR))/pycache $(PYTHON) -m unittest discover -s $(PYTHON_EXPORT_DIR)/tests
-endif
 
 $(PYTHON_EXTENSION): $(PYTHON_OBJECTS) $(NANOBIND_OBJECT)
 	@mkdir -p $(@D)
@@ -317,18 +335,6 @@ $(PYTHON_STUBS): $(PYTHON_EXTENSION) $(filter %.py,$(PYTHON_FILES))
 	@echo "🐍 $@"
 	$(Q)PYTHONPATH=$(PYTHON_BIN_DIR) PYTHONPYCACHEPREFIX=$(abspath $(PYTHON_OBJ_DIR))/pycache $(PYTHON) -m nanobind.stubgen -q -m $(MODULE)._$(MODULE) -o $@
 
-ifeq ($(HAS_WEB),)
-web test-web:
-	$(error $(EMXX) not found: run inside "nix develop")
-else
-web: $(WEB_MODULE) $(WEB_PACKAGE)
-
-test-web: web
-	$(if $(HAS_NODE),,$(error $(NODE) not found: run inside "nix develop"))
-	@echo "🌐 WebAssembly tests [$(WEB_MODULE)]"
-	$(Q)WEB_MODULE="$(abspath $(WEB_MODULE))" $(NODE) --test $(wildcard $(WEB_EXPORT_DIR)/tests/*.test.mjs)
-endif
-
 $(WEB_MODULE): $(WEB_OBJECTS)
 	@mkdir -p $(@D)
 	@echo "🌐 $@"
@@ -346,14 +352,16 @@ $(WEB_PACKAGE): $(WEB_EXPORT_DIR)/package.json $(VERSION_FILE)
 EDITOR_CXX  := $(or $(shell command -v $(firstword $(NATIVE_CXX)) 2>/dev/null),$(NATIVE_CXX)) $(wordlist 2,99,$(NATIVE_CXX))
 EDITOR_EMXX := $(or $(shell command -v $(EMXX) 2>/dev/null),$(EMXX))
 
-compile-commands:
+# The compilation database of the editor: written again at every build of the programs for this system, and when
+# direnv enters the folder (.envrc); the file only changes when its content does.
+$(COMPILE_COMMANDS):
 	@mkdir -p $(dir $(COMPILE_COMMANDS))
 	@{ \
 	    separator='['; \
 	    entry() { printf '%s\n  {"directory": "%s", "file": "%s", "command": "%s -c %s"}' "$$separator" '$(CURDIR)' "$$2" "$$1" "$$2"; separator=','; }; \
 	    for source in $(LIBRARY_SOURCES) $(APP_SOURCES) $(TEST_SOURCES) $(BENCH_SOURCES); do entry '$(strip $(EDITOR_CXX)) $(call editor_flags,$(NATIVE_CXXFLAGS))' "$$source"; done; \
-	    $(if $(HAS_PYTHON),for source in $(wildcard $(PYTHON_EXPORT_DIR)/*.cpp); do entry '$(strip $(EDITOR_CXX)) $(call editor_flags,$(PYTHON_CXXFLAGS))' "$$source"; done;) \
-	    $(if $(HAS_WEB),for source in $(wildcard $(WEB_EXPORT_DIR)/*.cpp); do entry '$(EDITOR_EMXX) $(call editor_flags,$(WEB_CXXFLAGS))' "$$source"; done;) \
+	    $(if $(BUILD_OBSTACLE.python),,for source in $(wildcard $(PYTHON_EXPORT_DIR)/*.cpp); do entry '$(strip $(EDITOR_CXX)) $(call editor_flags,$(PYTHON_CXXFLAGS))' "$$source"; done;) \
+	    $(if $(BUILD_OBSTACLE.web),,for source in $(wildcard $(WEB_EXPORT_DIR)/*.cpp); do entry '$(EDITOR_EMXX) $(call editor_flags,$(WEB_CXXFLAGS))' "$$source"; done;) \
 	    printf '\n]\n'; \
 	} > $(COMPILE_COMMANDS).new
 	@if cmp -s $(COMPILE_COMMANDS).new $(COMPILE_COMMANDS); then rm $(COMPILE_COMMANDS).new; else mv $(COMPILE_COMMANDS).new $(COMPILE_COMMANDS); echo "🧭 $(COMPILE_COMMANDS)"; fi
@@ -372,9 +380,6 @@ rename:
 	done; \
 	echo "✅ $$old is now $$new"
 
-clean:
-	rm -rf .build
-
 -include $(LIBRARY_OBJECTS:.o=.d) $(APP_OBJECTS:.o=.d) $(TEST_OBJECTS:.o=.d) $(BENCH_OBJECTS:.o=.d) $(PYTHON_OBJECTS:.o=.d) $(WEB_OBJECTS:.o=.d)
 
-.PHONY: help all test linux windows macos test-windows native test-native run bench native-toolchain python test-python web test-web compile-commands rename clean
+.PHONY: all $(OPERATING_SYSTEMS) test benchmark rename $(COMPILE_COMMANDS)

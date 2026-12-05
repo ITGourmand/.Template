@@ -29,7 +29,9 @@ nanobind_add_module(_myproject NB_STATIC STABLE_ABI FREE_THREADED Bindings.cpp $
 target_include_directories(_myproject PRIVATE "${PROJECT_ROOT}/include")
 target_compile_definitions(_myproject PRIVATE PROJECT_VERSION="${PROJECT_VERSION_TEXT}")
 
-if(WIN32)
+if(EMSCRIPTEN)
+    set(DEPENDENCY_SYSTEM web)
+elseif(WIN32)
     set(DEPENDENCY_SYSTEM windows)
 elseif(APPLE)
     set(DEPENDENCY_SYSTEM macos)
@@ -55,5 +57,9 @@ endif()
 
 install(TARGETS _myproject LIBRARY DESTINATION myproject)
 install(DIRECTORY myproject/ DESTINATION myproject PATTERN "__pycache__" EXCLUDE)
-nanobind_add_stub(_myproject_stub INSTALL_TIME MODULE myproject._myproject OUTPUT myproject/_myproject.pyi
-    PYTHON_PATH "." MARKER_FILE myproject/py.typed)
+
+# The stubs are read from the module, which only runs in the browser when it is built for it.
+if(NOT EMSCRIPTEN)
+    nanobind_add_stub(_myproject_stub INSTALL_TIME MODULE myproject._myproject OUTPUT myproject/_myproject.pyi
+        PYTHON_PATH "." MARKER_FILE myproject/py.typed)
+endif()

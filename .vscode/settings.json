@@ -6,7 +6,7 @@
         ".build/Python/linux/bin",
         ".build/Python/macos/bin"
     ],
-    "cmake.sourceDirectory": "/home/gourmand/Projets/CPP/.Template/export/PYTHON",
+    "cmake.sourceDirectory": "${workspaceFolder}/export/PYTHON",
     "nixEnvSelector.nixFile": "${workspaceFolder}/flake.nix",
     "nixEnvSelector.useFlakes": true,
     "nixEnvSelector.flakeShell": "default"

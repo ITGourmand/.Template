@@ -37,6 +37,7 @@ if [ "$architecture" = amd64 ]; then architecture=x86_64; fi
 name="$module-$tag-$os-$architecture"
 root="dist/$name"
 built=".build/Native/$os/bin"
+if [ "$os" = linux ] && [ -d .build/Native/linux-static/bin ]; then built=.build/Native/linux-static/bin; fi
 rm -rf "$root"
 mkdir -p "$root/bin" "$root/lib" "$root/include"
 

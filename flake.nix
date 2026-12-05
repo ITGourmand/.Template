@@ -23,9 +23,10 @@
           inherit version;
           src = self;
           enableParallelBuilding = true;
-          buildFlags = [ "native" ];
+          # Only the programs of this system: "make" builds them, "make test" runs their tests.
+          makeFlags = [ "ONLY=${if pkgs.stdenv.hostPlatform.isDarwin then "macos" else "linux"}" ];
           doCheck = true;
-          checkTarget = "test-native";
+          checkTarget = "test";
           installPhase = ''
             runHook preInstall
             install -Dm755 .build/Native/*/bin/MyProject -t $out/bin
@@ -50,6 +51,9 @@
         in
         {
           default = pkgs.mkShell {
+            # For "make STATIC=1".
+            STATIC_LIBC_DIR = pkgs.lib.optionalString isLinux "${pkgs.glibc.static}/lib";
+
             packages = [
               pkgs.gnumake
               pkgs.clang-tools

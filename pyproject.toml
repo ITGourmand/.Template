@@ -1,5 +1,5 @@
 [build-system]
-requires = ["scikit-build-core>=0.11", "nanobind>=2.9"]
+requires = ["scikit-build-core>=0.11", "nanobind>=2.9", "typing_extensions; python_version < '3.11'"]
 build-backend = "scikit_build_core.build"
 
 [project]
@@ -48,3 +48,8 @@ MACOSX_DEPLOYMENT_TARGET = "14.0"
 # The newest Visual Studio on the machine (CMake's default), with its clang-cl toolset.
 [tool.cibuildwheel.windows.environment]
 CMAKE_GENERATOR_TOOLSET = "ClangCL"
+
+# Pyodide, Python in the browser: each version of Python has its own wheel, without the stable ABI.
+[[tool.cibuildwheel.overrides]]
+select = "*pyodide*"
+config-settings = { "wheel.py-api" = "" }
