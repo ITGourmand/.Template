@@ -1,0 +1,25 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Debug the program",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/.build/Native/linux-debug/bin/MyProject",
+            "args": [],
+            "cwd": "${workspaceFolder}",
+            "MIMode": "gdb",
+            "preLaunchTask": "build native for debugging"
+        },
+        {
+            "name": "Debug the tests",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/.build/Native/linux-debug/bin/MyProjectTests",
+            "args": [],
+            "cwd": "${workspaceFolder}",
+            "MIMode": "gdb",
+            "preLaunchTask": "build native for debugging"
+        }
+    ]
+}

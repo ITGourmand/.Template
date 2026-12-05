@@ -1,0 +1,8 @@
+{
+  "name": "myproject",
+  "version": "0.0.0",
+  "description": "MyProject compiled to WebAssembly",
+  "type": "module",
+  "exports": "./myproject.mjs",
+  "files": ["myproject.mjs"]
+}

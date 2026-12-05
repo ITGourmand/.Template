@@ -1,0 +1,57 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "build everything",
+            "type": "shell",
+            "command": "make -j",
+            "group": { "kind": "build", "isDefault": true },
+            "problemMatcher": ["$gcc"]
+        },
+        {
+            "label": "build native",
+            "type": "shell",
+            "command": "make native -j",
+            "group": "build",
+            "problemMatcher": ["$gcc"]
+        },
+        {
+            "label": "build native for debugging",
+            "type": "shell",
+            "command": "make DEBUG=1 native -j",
+            "group": "build",
+            "problemMatcher": ["$gcc"]
+        },
+        {
+            "label": "test everything",
+            "type": "shell",
+            "command": "make test -j",
+            "group": { "kind": "test", "isDefault": true },
+            "problemMatcher": ["$gcc"]
+        },
+        {
+            "label": "run the program",
+            "type": "shell",
+            "command": "make run -j",
+            "problemMatcher": ["$gcc"]
+        },
+        {
+            "label": "benchmark",
+            "type": "shell",
+            "command": "make bench -j",
+            "problemMatcher": ["$gcc"]
+        },
+        {
+            "label": "compilation database for IntelliSense",
+            "type": "shell",
+            "command": "make compile-commands",
+            "problemMatcher": []
+        },
+        {
+            "label": "clean",
+            "type": "shell",
+            "command": "make clean",
+            "problemMatcher": []
+        }
+    ]
+}
